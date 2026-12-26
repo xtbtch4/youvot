@@ -21,7 +21,11 @@ class VoiceOverEngine(
     private val onDuckingChanged: (Boolean) -> Unit,
 ) : TextToSpeech.OnInitListener {
 
-    private var tts: TextToSpeech? = TextToSpeech(context.applicationContext, this)
+    private var tts: TextToSpeech? = try {
+        TextToSpeech(context.applicationContext, this)
+    } catch (_: Throwable) {
+        null
+    }
     private var ttsReady = false
     private var currentLang: TargetLanguage = TargetLanguage.RU
     private var currentRate: Float = 1.05f

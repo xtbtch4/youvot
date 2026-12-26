@@ -15,6 +15,7 @@ import com.example.data.remote.YouTubeDataRepository
 import com.example.model.AppSettings
 import com.example.model.DiagnosticResult
 import com.example.model.FeedState
+import com.example.model.PlayerEngine
 import com.example.model.SubtitleCue
 import com.example.model.SubtitleTrack
 import com.example.model.TranslationUiState
@@ -53,6 +54,9 @@ data class PlayerUiState(
     val isVotStreamActive: Boolean = false,
     val isFullscreen: Boolean = false,
     val seekCommandMs: Long? = null,
+    val playerEngine: PlayerEngine = PlayerEngine.AUTO,
+    val invidiousHosts: List<String> = emptyList(),
+    val titleTranslationError: String? = null,
     val errorBanner: String? = null,
 )
 
@@ -180,6 +184,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             voiceOverEnabled = currentSettings.voiceMode != VoiceMode.SUBTITLES_ONLY,
             subtitlesEnabled = currentSettings.showSubtitlesOverlay,
             translationState = TranslationUiState.Idle,
+            invidiousHosts = youtubeRepo.getKnownInvidiousHosts(),
+            titleTranslationError = null,
         )
 
         openVideoJob = viewModelScope.launch {
@@ -230,6 +236,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoadingDetails = false,
                     durationMs = mergedItem.durationSec * 1000L,
                     selectedTrack = preferredTrack,
+                    invidiousHosts = youtubeRepo.getKnownInvidiousHosts(),
                 )
             }
 
@@ -327,11 +334,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 } else {
+                    val isLive = current.details?.isLive == true
+                    val msg = if (isLive) {
+                        "Это прямой эфир (LIVE) — у него нет скачиваемых субтитров. Для проверки перевода откройте обычное видео."
+                    } else {
+                        "У видео нет доступных субтитров. Вставьте текст вручную или выберите другое видео."
+                    }
                     _playerState.update {
                         it.copy(
-                            translationState = TranslationUiState.Error(
-                                "У видео нет доступных субтитров. Вставьте текст вручную или укажите VOT Worker в настройках."
-                            )
+                            translationState = TranslationUiState.Error(msg)
                         )
                     }
                 }
@@ -432,8 +443,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             translationRepo.translateSingleText(title, s)
                 .onSuccess { translated ->
-                    if (translated.isNotBlank() && !translated.equals(title, ignoreCase = true)) {
-                        _playerState.update { it.copy(translatedTitle = translated) }
+                    _playerState.update {
+                        it.copy(
+                            translatedTitle = translated.takeIf { t ->
+                                t.isNotBlank() && !t.equals(title, ignoreCase = true)
+                            } ?: it.translatedTitle,
+                            titleTranslationError = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _playerState.update {
+                        it.copy(titleTranslationError = err.message ?: "Ошибка API перевода")
                     }
                 }
         }
@@ -482,6 +503,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFullscreen() {
         _playerState.update { it.copy(isFullscreen = !it.isFullscreen) }
+    }
+
+    fun setPlayerEngine(engine: PlayerEngine) {
+        _playerState.update { it.copy(playerEngine = engine) }
     }
 
     fun pauseVoiceOver() {
@@ -553,6 +578,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
             settingsStore.update(transform)
+        }
+    }
+
+    fun switchToMyMemoryAndRetry() {
+        viewModelScope.launch {
+            settingsStore.update { it.copy(provider = com.example.model.TranslationProvider.MYMEMORY) }
+            _playerState.update { it.copy(titleTranslationError = null) }
+            val current = _playerState.value
+            val updatedSettings = settings.value.copy(provider = com.example.model.TranslationProvider.MYMEMORY)
+            current.details?.item?.title?.let { title ->
+                translateTitleSilently(title, updatedSettings)
+            }
+            if (current.cues.isNotEmpty() || current.selectedTrack != null) {
+                startTranslationPipeline(forceRefresh = true)
+            }
         }
     }
 

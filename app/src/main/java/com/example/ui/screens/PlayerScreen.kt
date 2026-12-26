@@ -1,16 +1,9 @@
 package com.example.ui.screens
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.os.Handler
-import android.os.Looper
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -36,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +44,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
@@ -91,14 +86,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.example.model.AppSettings
+import com.example.model.PlayerEngine
 import com.example.model.SubtitleCue
 import com.example.model.SubtitleTrack
 import com.example.model.TargetLanguage
 import com.example.model.TranslationUiState
 import com.example.ui.PlayerUiState
 import com.example.ui.components.ApiKeyNoticeBanner
+import com.example.ui.components.MultiEngineVideoPlayer
 import com.example.util.YouTubeUrlParser
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -114,6 +110,7 @@ fun PlayerScreen(
     onToggleVoiceOver: () -> Unit,
     onToggleSubtitles: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    onSelectEngine: (PlayerEngine) -> Unit,
     onToggleSave: () -> Unit,
     onRetryTranslate: () -> Unit,
     onSelectTrack: (SubtitleTrack) -> Unit,
@@ -121,6 +118,7 @@ fun PlayerScreen(
     onTranslateCustomTranscript: (String) -> Unit,
     onPauseVoiceOver: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSwitchToMyMemory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -129,6 +127,7 @@ fun PlayerScreen(
     var showLanguageMenu by remember { mutableStateOf(false) }
     var showManualSheet by remember { mutableStateOf(false) }
     var manualText by remember { mutableStateOf("") }
+    var engineNotice by remember(state.videoId) { mutableStateOf<String?>(null) }
 
     // Manage orientation when toggling fullscreen
     DisposableEffect(state.isFullscreen) {
@@ -196,12 +195,18 @@ fun PlayerScreen(
                 .background(Color.Black),
         ) {
             if (state.videoId.isNotBlank()) {
-                YouTubeIframePlayer(
+                MultiEngineVideoPlayer(
                     videoId = state.videoId,
+                    directVideoUrl = state.details?.directVideoUrl,
+                    preferredInvidiousHost = state.details?.invidiousHost,
+                    invidiousHosts = state.invidiousHosts,
+                    isLoadingDetails = state.isLoadingDetails,
+                    selectedEngine = state.playerEngine,
                     volume = targetVolume,
                     seekCommandMs = state.seekCommandMs,
                     onConsumeSeek = onConsumeSeek,
                     onPlaybackUpdate = onPlaybackUpdate,
+                    onEngineNotice = { engineNotice = it },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -369,6 +374,22 @@ fun PlayerScreen(
                             }
                             IconButton(
                                 onClick = {
+                                    val openIntent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse(YouTubeUrlParser.watchUrl(state.videoId)),
+                                    )
+                                    context.startActivity(openIntent)
+                                },
+                                modifier = Modifier.testTag("player_open_external_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Открыть в YouTube",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_TEXT, YouTubeUrlParser.watchUrl(state.videoId))
@@ -386,6 +407,46 @@ fun PlayerScreen(
                         }
                     }
 
+                    // Player engine switcher row (Авто / Поток / Embed / Web YT)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item {
+                            Text(
+                                text = "Плеер:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 2.dp),
+                            )
+                        }
+                        items(PlayerEngine.entries) { engine ->
+                            val enabled = engine != PlayerEngine.DIRECT_STREAM || !state.details?.directVideoUrl.isNullOrBlank()
+                            FilterChip(
+                                selected = state.playerEngine == engine,
+                                onClick = {
+                                    engineNotice = null
+                                    onSelectEngine(engine)
+                                },
+                                enabled = enabled,
+                                label = {
+                                    Text(
+                                        text = engine.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                                modifier = Modifier.testTag("player_engine_${engine.id}"),
+                            )
+                        }
+                    }
+                    if (!engineNotice.isNullOrBlank()) {
+                        Text(
+                            text = engineNotice.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+
                     // VOT Translation & Voice-Over Control Row
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -397,7 +458,8 @@ fun PlayerScreen(
                                 onClick = onToggleVoiceOver,
                                 label = {
                                     Text(
-                                        if (state.isVotStreamActive) "VOT аудио" else "Озвучка TTS",
+                                        if (state.isVotStreamActive) "VOT" else "TTS",
+                                        style = MaterialTheme.typography.labelMedium,
                                     )
                                 },
                                 leadingIcon = {
@@ -470,7 +532,12 @@ fun PlayerScreen(
                             FilterChip(
                                 selected = false,
                                 onClick = { showManualSheet = true },
-                                label = { Text("Свой текст") },
+                                label = {
+                                    Text(
+                                        text = "Текст",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.EditNote,
@@ -486,6 +553,36 @@ fun PlayerScreen(
                     // API key notice if not configured
                     if (!apiConfigured) {
                         ApiKeyNoticeBanner(onOpenSettings = onOpenSettings)
+                    } else if (!state.titleTranslationError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0x22F59E0B),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "API перевода: ${state.titleTranslationError}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFBBF24),
+                                )
+                                if (settings.provider != com.example.model.TranslationProvider.MYMEMORY) {
+                                    TextButton(
+                                        onClick = onSwitchToMyMemory,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.testTag("player_switch_mymemory_btn"),
+                                    ) {
+                                        Text(
+                                            text = "Включить бесплатный MyMemory (без ключа)",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Translation Status Card
@@ -500,7 +597,10 @@ fun PlayerScreen(
                     val tracks = state.details?.subtitles.orEmpty()
                     if (tracks.size > 1) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(tracks.take(8), key = { "${it.code}_${it.name}_${it.isAutoGenerated}" }) { track ->
+                            itemsIndexed(
+                                items = tracks.take(8),
+                                key = { idx, it -> "${idx}_${it.code}_${it.url.hashCode()}" },
+                            ) { _, track ->
                                 val selected = state.selectedTrack?.url == track.url
                                 FilterChip(
                                     selected = selected,
@@ -576,7 +676,10 @@ fun PlayerScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(state.cues, key = { it.index }) { cue ->
+                        itemsIndexed(
+                            items = state.cues,
+                            key = { idx, cue -> "${idx}_${cue.startMs}" },
+                        ) { _, cue ->
                             val isActive = state.activeCue?.index == cue.index
                             TranscriptCueRow(
                                 cue = cue,
@@ -866,144 +969,3 @@ private fun TranscriptCueRow(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun YouTubeIframePlayer(
-    videoId: String,
-    volume: Int,
-    seekCommandMs: Long?,
-    onConsumeSeek: () -> Unit,
-    onPlaybackUpdate: (positionMs: Long, durationMs: Long, isPlaying: Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    val html = remember(videoId) {
-        """
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-          <style>
-            html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
-            #player { width:100%; height:100%; border:0; }
-          </style>
-        </head>
-        <body>
-          <div id="player"></div>
-          <script src="https://www.youtube.com/iframe_api"></script>
-          <script>
-            var player;
-            var timer;
-            function onYouTubeIframeAPIReady() {
-              player = new YT.Player('player', {
-                videoId: '$videoId',
-                playerVars: {
-                  autoplay: 1,
-                  playsinline: 1,
-                  rel: 0,
-                  modestbranding: 1,
-                  enablejsapi: 1
-                },
-                events: {
-                  onReady: function() {
-                    if (timer) clearInterval(timer);
-                    timer = setInterval(reportState, 300);
-                  },
-                  onStateChange: function() {
-                    reportState();
-                  }
-                }
-              });
-            }
-            function reportState() {
-              try {
-                if (!player || typeof player.getCurrentTime !== 'function') return;
-                var pos = Math.round((player.getCurrentTime() || 0) * 1000);
-                var dur = Math.round((player.getDuration() || 0) * 1000);
-                var st = player.getPlayerState();
-                AndroidBridge.onPlayback(pos, dur, st === 1);
-              } catch (e) {}
-            }
-            function setPlayerVolume(v) {
-              try {
-                if (player && typeof player.setVolume === 'function') {
-                  player.setVolume(v);
-                }
-              } catch (e) {}
-            }
-            function seekPlayerMs(ms) {
-              try {
-                if (player && typeof player.seekTo === 'function') {
-                  player.seekTo(ms / 1000.0, true);
-                }
-              } catch (e) {}
-            }
-          </script>
-        </body>
-        </html>
-        """.trimIndent()
-    }
-
-    LaunchedEffect(volume) {
-        webViewRef?.evaluateJavascript("setPlayerVolume($volume);", null)
-    }
-
-    LaunchedEffect(seekCommandMs) {
-        if (seekCommandMs != null) {
-            webViewRef?.evaluateJavascript("seekPlayerMs($seekCommandMs);", null)
-            onConsumeSeek()
-        }
-    }
-
-    DisposableEffect(videoId) {
-        onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                loadUrl("about:blank")
-                destroy()
-            }
-            webViewRef = null
-        }
-    }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            WebView(ctx).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = false
-                    loadWithOverviewMode = true
-                    useWideViewPort = true
-                }
-                webChromeClient = WebChromeClient()
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val url = request?.url?.toString().orEmpty()
-                        return !url.contains("youtube.com") && !url.contains("googlevideo.com") && !url.contains("ytimg.com")
-                    }
-                }
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun onPlayback(posMs: Long, durMs: Long, isPlaying: Boolean) {
-                            mainHandler.post {
-                                onPlaybackUpdate(posMs, durMs, isPlaying)
-                            }
-                        }
-                    },
-                    "AndroidBridge",
-                )
-                loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
-                webViewRef = this
-            }
-        },
-        update = { wv ->
-            webViewRef = wv
-        },
-    )
-}

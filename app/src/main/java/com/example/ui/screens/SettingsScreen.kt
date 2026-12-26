@@ -129,10 +129,11 @@ fun SettingsScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (apiConfigured) {
-                                        if (settings.customApiKey.isNotBlank()) "Ключ задан в приложении" else "Ключ подключён из сборки"
-                                    } else {
-                                        "API-ключ не задан"
+                                    text = when {
+                                        settings.provider == TranslationProvider.MYMEMORY -> "Бесплатный переводчик MyMemory активен"
+                                        apiConfigured && settings.customApiKey.isNotBlank() -> "Ключ задан в приложении"
+                                        apiConfigured -> "Ключ подключён из сборки"
+                                        else -> "API-ключ не задан"
                                     },
                                     style = MaterialTheme.typography.titleSmall,
                                 )
@@ -352,7 +353,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.CloudSync,
                 ) {
                     Text(
-                        text = "Если у вас развёрнут собственный vot-worker для нейронной аудиодорожки MP3, укажите его HTTPS URL.",
+                        text = "Для собственного REST JSON-воркера укажите его HTTPS URL. Прокси вида vot-new.toil-dump.workers.dev используют бинарный Protobuf с подписью Vtrans-Signature (не совместимы с простым JSON) и могут быть недоступны из РФ.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -363,7 +364,7 @@ fun SettingsScreen(
                             onUpdateSettings { s -> s.copy(votWorkerUrl = it) }
                         },
                         label = { Text("URL VOT Worker") },
-                        placeholder = { Text("https://your-vot-worker.example") },
+                        placeholder = { Text("https://vot-new.toil-dump.workers.dev") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()

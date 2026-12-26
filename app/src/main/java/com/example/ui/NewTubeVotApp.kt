@@ -259,6 +259,7 @@ fun NewTubeVotApp(
                                 onToggleVoiceOver = viewModel::toggleVoiceOver,
                                 onToggleSubtitles = viewModel::toggleSubtitlesOverlay,
                                 onToggleFullscreen = viewModel::toggleFullscreen,
+                                onSelectEngine = viewModel::setPlayerEngine,
                                 onToggleSave = viewModel::toggleSaveCurrentVideo,
                                 onRetryTranslate = { viewModel.startTranslationPipeline(forceRefresh = true) },
                                 onSelectTrack = viewModel::selectSubtitleTrack,
@@ -271,6 +272,9 @@ fun NewTubeVotApp(
                                 onOpenSettings = {
                                     viewModel.pauseVoiceOver()
                                     navigateTop(Routes.SETTINGS)
+                                },
+                                onSwitchToMyMemory = {
+                                    viewModel.switchToMyMemoryAndRetry()
                                 },
                             )
                         }

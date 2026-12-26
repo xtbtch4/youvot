@@ -7,6 +7,7 @@ import com.example.model.SubtitleCue
 import com.example.model.TargetLanguage
 import com.example.model.TranslationProvider
 import com.example.util.YouTubeUrlParser
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,6 +32,10 @@ class TranslationRepository {
     private var cachedIamForOauth: String? = null
     @Volatile
     private var cachedIamExpiryMs: Long = 0L
+    @Volatile
+    private var cachedAutoFolderId: String? = null
+    @Volatile
+    private var cachedFolderForToken: String? = null
 
     fun getConfiguredApiKey(settings: AppSettings = AppSettings()): String {
         val local = settings.customApiKey.trim()
@@ -39,6 +44,7 @@ class TranslationRepository {
     }
 
     fun isApiKeyConfigured(settings: AppSettings = AppSettings()): Boolean {
+        if (settings.provider == TranslationProvider.MYMEMORY) return true
         val key = getConfiguredApiKey(settings)
         return key.isNotEmpty() &&
             !key.equals("MY_TRANSLATION_API_KEY", ignoreCase = true) &&
@@ -128,6 +134,7 @@ class TranslationRepository {
         val batchSize = when (provider) {
             TranslationProvider.OPENAI -> 20
             TranslationProvider.LIBRE -> 10
+            TranslationProvider.MYMEMORY -> 5
             else -> 25
         }
         val translatedAll = mutableListOf<SubtitleCue>()
@@ -202,6 +209,7 @@ class TranslationRepository {
         TranslationProvider.DEEPL -> translateDeepL(texts, targetLang.code, apiKey)
         TranslationProvider.OPENAI -> translateOpenAi(texts, targetLang, apiKey, settings.customApiEndpoint)
         TranslationProvider.LIBRE -> translateLibre(texts, targetLang.code, apiKey, settings.customApiEndpoint)
+        TranslationProvider.MYMEMORY -> translateMyMemory(texts, targetLang.code)
         TranslationProvider.AUTO -> translateYandex(texts, targetLang.code, apiKey, settings.yandexFolderId)
     }
 
@@ -225,7 +233,15 @@ class TranslationRepository {
         client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException("Yandex IAM HTTP ${resp.code}: ${extractErrorMessage(raw)}")
+                val errMsg = extractErrorMessage(raw)
+                if (errMsg.contains("cloud:auth", ignoreCase = true) ||
+                    errMsg.contains("Insufficient scope", ignoreCase = true)
+                ) {
+                    throw IllegalStateException(
+                        "Токен y0_... не имеет права cloud:auth для Yandex Cloud. Нужен API-ключ AQVN... (сервисный аккаунт с ролью ai.translate.user) или переключитесь на MyMemory (без ключа)."
+                    )
+                }
+                throw IllegalStateException("Yandex IAM HTTP ${resp.code}: $errMsg")
             }
             val iamToken = JSONObject(raw).optString("iamToken")
             if (iamToken.isBlank()) {
@@ -239,6 +255,54 @@ class TranslationRepository {
         }
     }
 
+    private fun discoverYandexFolderId(iamToken: String): String? {
+        if (cachedFolderForToken == iamToken && !cachedAutoFolderId.isNullOrBlank()) {
+            return cachedAutoFolderId
+        }
+        return try {
+            val cloudsReq = Request.Builder()
+                .url("https://resource-manager.api.cloud.yandex.net/resource-manager/v1/clouds")
+                .header("Authorization", "Bearer $iamToken")
+                .get()
+                .build()
+            val cloudId = client.newCall(cloudsReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val clouds = JSONObject(resp.body?.string().orEmpty()).optJSONArray("clouds")
+                clouds?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+            } ?: return null
+
+            val foldersReq = Request.Builder()
+                .url("https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders?cloud_id=$cloudId")
+                .header("Authorization", "Bearer $iamToken")
+                .get()
+                .build()
+            val folderId = client.newCall(foldersReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val folders = JSONObject(resp.body?.string().orEmpty()).optJSONArray("folders")
+                    ?: return@use null
+                var picked: String? = null
+                for (i in 0 until folders.length()) {
+                    val f = folders.optJSONObject(i) ?: continue
+                    val id = f.optString("id")
+                    if (id.isBlank()) continue
+                    if (f.optString("status").equals("ACTIVE", ignoreCase = true)) {
+                        picked = id
+                        break
+                    }
+                    if (picked == null) picked = id
+                }
+                picked
+            }
+            if (!folderId.isNullOrBlank()) {
+                cachedAutoFolderId = folderId
+                cachedFolderForToken = iamToken
+            }
+            folderId
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun translateYandex(
         texts: List<String>,
         targetLang: String,
@@ -248,22 +312,29 @@ class TranslationRepository {
     ): List<String> {
         val isOauth = apiKey.startsWith("y0_")
         val isIam = apiKey.startsWith("t1.")
-        if ((isOauth || isIam) && folderId.isBlank()) {
+
+        val iamToken = when {
+            isOauth -> exchangeYandexOAuthForIam(apiKey, forceRefresh = !retryOn401)
+            isIam -> apiKey
+            else -> null
+        }
+
+        val resolvedFolderId = folderId.trim().ifBlank {
+            if (iamToken != null) discoverYandexFolderId(iamToken).orEmpty() else ""
+        }
+
+        if ((isOauth || isIam) && resolvedFolderId.isBlank()) {
             throw IllegalStateException(
-                "Для Yandex OAuth/IAM токена укажите Folder ID (идентификатор каталога Yandex Cloud) в Настройках."
+                "Не удалось автоматически определить Yandex Folder ID. Укажите его вручную в Настройках (начинается с b1g...)."
             )
         }
 
-        val authHeader = when {
-            isOauth -> "Bearer ${exchangeYandexOAuthForIam(apiKey, forceRefresh = !retryOn401)}"
-            isIam -> "Bearer $apiKey"
-            else -> "Api-Key $apiKey"
-        }
+        val authHeader = if (iamToken != null) "Bearer $iamToken" else "Api-Key $apiKey"
 
         val bodyJson = JSONObject().apply {
             put("targetLanguageCode", targetLang)
             put("texts", JSONArray(texts))
-            if (folderId.isNotBlank()) put("folderId", folderId.trim())
+            if (resolvedFolderId.isNotBlank()) put("folderId", resolvedFolderId)
         }
         val req = Request.Builder()
             .url("https://translate.api.cloud.yandex.net/translate/v2/translate")
@@ -430,6 +501,40 @@ class TranslationRepository {
                     throw IllegalStateException("LibreTranslate HTTP ${resp.code}: ${extractErrorMessage(raw)}")
                 }
                 JSONObject(raw).optString("translatedText", text)
+            }
+        }
+    }
+
+    private fun translateMyMemory(
+        texts: List<String>,
+        targetLang: String,
+    ): List<String> {
+        return texts.map { text ->
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return@map ""
+            val hasCyrillic = trimmed.any { it in '\u0400'..'\u04FF' }
+            val sourceLang = if (hasCyrillic && !targetLang.equals("ru", ignoreCase = true)) "ru" else "en"
+            val q = URLEncoder.encode(trimmed.take(450), "UTF-8")
+            val pair = URLEncoder.encode("$sourceLang|$targetLang", "UTF-8")
+            val req = Request.Builder()
+                .url("https://api.mymemory.translated.net/get?q=$q&langpair=$pair")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("MyMemory HTTP ${resp.code}: ${extractErrorMessage(raw)}")
+                }
+                val json = JSONObject(raw)
+                val status = json.optInt("responseStatus", 200)
+                if (status >= 400) {
+                    throw IllegalStateException("MyMemory: ${json.optString("responseDetails", "ошибка перевода")}")
+                }
+                json.optJSONObject("responseData")
+                    ?.optString("translatedText")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: trimmed
             }
         }
     }
