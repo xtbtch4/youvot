@@ -1,0 +1,6 @@
+{
+  "name": "NewTube VOT",
+  "description": "YouTube-плеер с переводом субтитров и синхронной голосовой озвучкой (VOT) через ваш API-ключ перевода.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

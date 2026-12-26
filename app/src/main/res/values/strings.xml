@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">NewTube VOT</string>
+    <string name="nav_home">Главная</string>
+    <string name="nav_search">Поиск</string>
+    <string name="nav_library">Библиотека</string>
+    <string name="nav_settings">Настройки</string>
+    <string name="action_translate">Перевести</string>
+    <string name="action_voiceover">Озвучка</string>
+    <string name="action_subtitles">Субтитры</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_saved">Сохранено</string>
+    <string name="action_open_link">Открыть ссылку</string>
+    <string name="action_paste_link">Вставьте ссылку на YouTube или ID видео</string>
+    <string name="search_placeholder">Поиск видео или вставка ссылки...</string>
+    <string name="error_invalid_url">Не удалось распознать ссылку YouTube или ID видео.</string>
+    <string name="error_no_api_key">Ключ TRANSLATION_API_KEY не задан. Укажите его в панели Secrets в AI Studio.</string>
+</resources>
